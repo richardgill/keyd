@@ -343,6 +343,16 @@ int parse_modset(const char *s, uint8_t *mods)
 	return 0;
 }
 
+/* Parses key sequence notation like "C-S-c" (Control-Shift-c).
+ * This is the entry point for parsing modifier combinations.
+ * Format: [modifiers-]key where modifiers are single letters followed by dash:
+ *   C- = Control
+ *   S- = Shift  
+ *   A- = Alt
+ *   M- = Meta/Super
+ *   G- = AltGr
+ * Multiple modifiers are combined, e.g., "C-S-a" = Ctrl+Shift+a
+ * The modifiers will be held for the duration of the key press. */
 int parse_key_sequence(const char *s, uint8_t *codep, uint8_t *modsp)
 {
 	const char *c = s;
@@ -353,6 +363,9 @@ int parse_key_sequence(const char *s, uint8_t *codep, uint8_t *modsp)
 
 	uint8_t mods = 0;
 
+	/* Parse modifier prefixes like C-, S-, etc.
+	 * These accumulate into a bitmask that determines which
+	 * modifier keys will be held down during the key press. */
 	while (c[1] == '-') {
 		switch (*c) {
 		case 'C':
@@ -375,7 +388,7 @@ int parse_key_sequence(const char *s, uint8_t *codep, uint8_t *modsp)
 			break;
 		}
 
-		c += 2;
+		c += 2;  /* Skip modifier letter and dash */
 	}
 
 	for (i = 0; i < 256; i++) {

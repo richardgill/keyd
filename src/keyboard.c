@@ -113,25 +113,36 @@ static void clear_mod(struct keyboard *kbd, uint8_t code)
 	}
 }
 
+/* Synchronizes the physical modifier key states with the desired modifier mask.
+ * This is where C-S-c (Control-Shift-c) type combinations get translated into
+ * actual modifier key press/release events. The timing of how long modifiers 
+ * are held is controlled by when this function is called during key processing. */
 static void set_mods(struct keyboard *kbd, uint8_t mods)
 {
 	size_t i;
 
+	/* Iterate through all possible modifiers (Ctrl, Shift, Alt, Super, AltGr) */
 	for (i = 0; i < ARRAY_SIZE(modifiers); i++) {
 		uint8_t mask = modifiers[i].mask;
 		uint8_t code = modifiers[i].key;
 
+		/* If this modifier should be active based on the mask */
 		if (mask & mods) {
+			/* Press the modifier key if not already pressed */
 			if (!kbd->keystate[code])
 				send_key(kbd, code, 1);
 		} else {
+			/* Release the modifier key if currently pressed */
 			if (kbd->keystate[code])
 				clear_mod(kbd, code);
 		}
 	}
 }
 
-// Returns the resultant mod mask.
+/* Updates modifier state based on active layers and requested modifiers.
+ * This handles modifier remapping - when layers are active, they can add modifiers.
+ * The timing of modifier hold/release is controlled by when layers activate/deactivate.
+ * Returns the resultant mod mask. */
 static uint8_t update_mods(struct keyboard *kbd, int excluded_layer_idx, uint8_t mods)
 {
 	size_t i;
@@ -139,6 +150,7 @@ static uint8_t update_mods(struct keyboard *kbd, int excluded_layer_idx, uint8_t
 					NULL :
 					&kbd->config.layers[excluded_layer_idx];
 
+	/* Collect modifiers from all active layers */
 	for (i = 0; i < kbd->config.nr_layers; i++) {
 		struct layer *layer = &kbd->config.layers[i];
 		int excluded = 0;
@@ -156,10 +168,12 @@ static uint8_t update_mods(struct keyboard *kbd, int excluded_layer_idx, uint8_t
 					excluded = 1;
 		}
 
+		/* Add this layer's modifiers to the mask */
 		if (!excluded)
 			mods |= layer->mods;
 	}
 
+	/* Actually press/release the modifier keys to match the desired state */
 	set_mods(kbd, mods);
 
 	return mods;
@@ -519,8 +533,10 @@ static long process_descriptor(struct keyboard *kbd, uint8_t code,
 		struct pending_timeout *pt;
 
 	case OP_KEYSEQUENCE:
+		/* KEYSEQUENCE handles key combinations like C-S-c (Control-Shift-c).
+		 * The modifiers are held down for the duration of the key press. */
 		new_code = d->args[0].code;
-		mods = d->args[1].mods;
+		mods = d->args[1].mods;  /* Modifier mask (e.g., MOD_CTRL | MOD_SHIFT) */
 		if (pressed) {
 			uint8_t active_mods;
 
@@ -532,6 +548,8 @@ static long process_descriptor(struct keyboard *kbd, uint8_t code,
 			if (kbd->keystate[new_code])
 				send_key(kbd, new_code, 0);
 
+			/* Press modifier keys first, before the main key.
+			 * Modifiers will be held until key is released. */
 			active_mods = update_mods(kbd, dl, mods);
 
 			if (!kbd->repeat_in_progress) {
@@ -539,11 +557,13 @@ static long process_descriptor(struct keyboard *kbd, uint8_t code,
 				kbd->last_repeatable_action.args[1].mods = active_mods;
 			}
 
+			/* Now press the main key with modifiers held */
 			send_key(kbd, new_code, 1);
 			clear_oneshot(kbd);
 		} else {
+			/* On release: first release main key, then release modifiers */
 			send_key(kbd, new_code, 0);
-			update_mods(kbd, -1, 0);
+			update_mods(kbd, -1, 0);  /* Clear all modifiers */
 		}
 
 		if (!mods || mods == MOD_SHIFT)
@@ -653,10 +673,13 @@ static long process_descriptor(struct keyboard *kbd, uint8_t code,
 			clear(kbd);
 		break;
 	case OP_OVERLOAD:
+		/* OVERLOAD allows a key to act as a modifier when held or another key when tapped.
+		 * The timing determines behavior: quick tap vs hold. */
 		idx = d->args[0].idx;
 		action = &kbd->config.descriptors[d->args[1].idx];
 
 		if (pressed) {
+			/* Record when key was pressed to measure hold duration */
 			kbd->overload_start_time = time;
 			activate_layer(kbd, code, idx);
 			update_mods(kbd, -1, 0);
@@ -664,6 +687,7 @@ static long process_descriptor(struct keyboard *kbd, uint8_t code,
 			deactivate_layer(kbd, idx);
 			update_mods(kbd, -1, 0);
 
+			/* Check if this was a tap (quick press/release) based on timing */
 			if (kbd->last_pressed_code == code &&
 			    (!kbd->config.overload_tap_timeout ||
 			     ((time - kbd->overload_start_time) < kbd->config.overload_tap_timeout))) {
@@ -1099,6 +1123,9 @@ int handle_pending_timeout(struct keyboard *kbd, uint8_t event_code, int pressed
 	return 0;
 }
 
+/* Handles overload keys with timeout - determines if key was held long enough
+ * to trigger modifier behavior vs tap behavior. This is critical for timing
+ * of modifier activation. */
 int handle_pending_overload(struct keyboard *kbd, uint8_t code, int pressed, long time)
 {
 	struct descriptor action;
@@ -1124,6 +1151,7 @@ int handle_pending_overload(struct keyboard *kbd, uint8_t code, int pressed, lon
 				return 0;
 		}
 
+		/* Queue events while waiting to determine if this is a hold or tap */
 		ev = &kbd->pending_overload.queue[kbd->pending_overload.queue_sz];
 		ev->code = code;
 		ev->pressed = pressed;
@@ -1132,13 +1160,16 @@ int handle_pending_overload(struct keyboard *kbd, uint8_t code, int pressed, lon
 		kbd->pending_overload.queue_sz++;
 	}
 
-
+	/* Decide action based on timing:
+	 * - If timeout expired: treat as modifier (action2)
+	 * - If key released before timeout: treat as tap (action1)
+	 * - If another key pressed while holding: treat as modifier */
 	if (time >= kbd->pending_overload.expiration)
-		action = kbd->pending_overload.action2;
+		action = kbd->pending_overload.action2;  /* Held long enough - use as modifier */
 	else if (code == kbd->pending_overload.code)
-		action = kbd->pending_overload.action1;
+		action = kbd->pending_overload.action1;  /* Released quickly - use as tap */
 	else if (kbd->pending_overload.resolve_on_interrupt && !pressed)
-		action = kbd->pending_overload.action2;
+		action = kbd->pending_overload.action2;  /* Another key pressed - use as modifier */
 	else
 		action.op = 0;
 

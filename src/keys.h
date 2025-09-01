@@ -10,6 +10,8 @@
 #include <stdint.h>
 #include <stdlib.h>
 
+/* Modifier bit masks used for key combinations like C-S-c (Control-Shift-c).
+ * These are ORed together to represent multiple modifiers held simultaneously. */
 #define MOD_ALT_GR	0x10
 #define MOD_CTRL	0x8
 #define MOD_SHIFT	0x4
@@ -24,9 +26,13 @@ struct keycode_table_ent {
 	const char *shifted_name;
 };
 
+/* Maps modifier masks to their corresponding key codes.
+ * Used to translate modifier combinations (e.g., C-S in C-S-c) into
+ * actual key press/release events. The timing of how long these
+ * modifiers are held depends on the operation type. */
 struct modifier {
-	uint8_t mask;
-	uint8_t key;
+	uint8_t mask;  /* Bit mask like MOD_CTRL, MOD_SHIFT */
+	uint8_t key;   /* Physical key code for this modifier */
 };
 
 #define KEYD_ESC               1
